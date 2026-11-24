@@ -1,8 +1,6 @@
 # minicrm
 
-A contact and follow-up tracker that fits in one Python file and one SQLite database. Nothing to install beyond Python 3.9+.
-
-I wanted to keep track of who I'd talked to and when to get back to them, and a spreadsheet kept getting out of date. This is what I ended up with: contacts, a few pipeline stages, notes, and a `due` command that tells you who to follow up with today.
+A contact and follow-up tracker in one Python file and one SQLite database. Contacts, a few pipeline stages, notes, and a `due` command that lists who to get back to today.
 
 Stages: `lead`, `contacted`, `meeting`, `proposal`, then `won` or `lost`.
 
@@ -36,8 +34,6 @@ crm.set_follow_up(conn, cid, "2026-12-01")
 print([row["name"] for row in crm.due_follow_ups(conn)])
 ```
 
-It's not a real CRM. There are no users, it doesn't send email and it won't remind you of anything unless you run `due` yourself (or from cron). Everything stays in the local file.
+No users, no email sending, no reminders of its own: run `due` yourself or from cron. Everything stays in the local file.
 
-Tests: `python3 -m unittest`
-
-Ali Doğaner. MIT licensed.
+Run the tests with `python3 -m unittest`.
