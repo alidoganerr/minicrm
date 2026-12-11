@@ -1,5 +1,7 @@
 # minicrm
 
+[![test](https://github.com/alidoganerr/minicrm/actions/workflows/test.yml/badge.svg)](https://github.com/alidoganerr/minicrm/actions/workflows/test.yml)
+
 A contact and follow-up tracker in one Python file and one SQLite database. Contacts, a few pipeline stages, notes, and a `due` command that lists who to get back to today.
 
 Stages: `lead`, `contacted`, `meeting`, `proposal`, then `won` or `lost`.
