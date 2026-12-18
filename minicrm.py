@@ -10,6 +10,7 @@ Examples:
     python minicrm.py due
     python minicrm.py list --stage meeting
     python minicrm.py export contacts.csv
+    python minicrm.py import contacts.csv
 """
 import argparse
 import csv
@@ -135,10 +136,20 @@ def show(conn, contact_id):
     return contact, notes
 
 
+# Spreadsheets run cells starting with these as formulas.
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
 def _csv_safe(value):
-    # Spreadsheets run cells starting with these as formulas.
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    if isinstance(value, str) and value[:1] in FORMULA_START:
         return "'" + value
+    return value
+
+
+def _csv_unsafe(value):
+    # undo _csv_safe, so an exported file reads back as it was
+    if value[:1] == "'" and value[1:2] in FORMULA_START:
+        return value[1:]
     return value
 
 
@@ -154,6 +165,62 @@ def export_csv(conn, path):
             writer.writerow([_csv_safe(v) for v in (r["id"], r["name"], r["email"], r["company"],
                                                     r["stage"], r["follow_up"], r["created_at"])])
     return len(rows)
+
+
+def import_csv(conn, path):
+    """Add contacts from a CSV file with a header row.
+
+    Only a name column is required. Email, company, stage and follow_up are
+    used when present and other columns are ignored, so a file written by
+    export_csv reads back. A row whose email is already in the database, or
+    earlier in the file, is skipped. If any row is bad, nothing is added.
+    Semicolons work as separators too, as spreadsheets save them in many locales.
+    Returns (added, skipped).
+    """
+    seen = {r[0].lower() for r in conn.execute("SELECT email FROM contacts WHERE email IS NOT NULL")}
+    new, skipped = [], 0
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        header = handle.readline()
+        handle.seek(0)
+        for sep in (",", ";"):
+            fields = [f.strip().lower() for f in next(csv.reader([header], delimiter=sep), [])]
+            if "name" in fields:
+                break
+        else:
+            raise CrmError("the CSV needs a header row with a 'name' column")
+        if len(set(fields)) < len(fields):
+            raise CrmError("the CSV header has the same column twice")
+        reader = csv.DictReader(handle, delimiter=sep)
+        reader.fieldnames = fields
+        next(reader.reader)  # the header, already read
+        for row in reader:
+            where = f"line {reader.line_num}: "
+            if None in row:
+                raise CrmError(where + "more cells than the header has columns")
+            row = {k: _csv_unsafe((v or "").strip()) for k, v in row.items()}
+            if not row.get("name"):
+                raise CrmError(where + "name is required")
+            stage = (row.get("stage") or "lead").lower()
+            if stage not in STAGES:
+                raise CrmError(where + "stage must be one of: " + ", ".join(STAGES))
+            follow_up = row.get("follow_up") or None
+            if follow_up:
+                try:
+                    follow_up = _parse_date(follow_up)
+                except CrmError as exc:
+                    raise CrmError(where + str(exc)) from None
+            email = row.get("email") or None
+            if email and email.lower() in seen:
+                skipped += 1
+                continue
+            if email:
+                seen.add(email.lower())
+            new.append((row["name"], email, row.get("company") or None, stage, follow_up, _now()))
+    with conn:
+        conn.executemany(
+            "INSERT INTO contacts (name, email, company, stage, follow_up, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)", new)
+    return len(new), skipped
 
 
 def _line(r):
@@ -193,6 +260,9 @@ def build_parser():
 
     e = sub.add_parser("export", help="write all contacts to a CSV file")
     e.add_argument("path")
+
+    i = sub.add_parser("import", help="add contacts from a CSV file with a header row")
+    i.add_argument("path")
     return p
 
 
@@ -229,8 +299,12 @@ def main(argv=None):
                 print(f"     [{note['created_at']}] {note['body']}")
         elif args.command == "export":
             print(f"wrote {export_csv(conn, args.path)} contacts to {args.path}")
+        elif args.command == "import":
+            added, skipped = import_csv(conn, args.path)
+            print(f"added {added} contact{'' if added == 1 else 's'}"
+                  + (f", skipped {skipped} already there" if skipped else ""))
         return 0
-    except (CrmError, OSError, sqlite3.Error, UnicodeError) as exc:
+    except (CrmError, OSError, sqlite3.Error, UnicodeError, csv.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

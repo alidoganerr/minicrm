@@ -89,6 +89,72 @@ class CrmTests(unittest.TestCase):
         self.assertTrue(rows[1][1].startswith("'="))
         self.assertTrue(rows[1][2].startswith("'-"))
 
+    def write(self, folder, text):
+        path = os.path.join(folder, "in.csv")
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        return path
+
+    def test_import(self):
+        crm.add_contact(self.conn, "Ada", "ada@example.com")
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write(folder, "Name,Email,Company,Stage,Follow_up,Phone\n"
+                                      "Grace Hopper,grace@example.com,Navy,meeting,2026-12-01,555\n"
+                                      "Ada again,ADA@example.com,,,,\n"
+                                      "Alan Turing,,,,,\n")
+            self.assertEqual(crm.import_csv(self.conn, path), (2, 1))
+        rows = crm.list_contacts(self.conn)
+        self.assertEqual([r["name"] for r in rows], ["Ada", "Grace Hopper", "Alan Turing"])
+        self.assertEqual((rows[1]["stage"], rows[1]["follow_up"]), ("meeting", "2026-12-01"))
+        self.assertEqual((rows[2]["stage"], rows[2]["email"]), ("lead", None))
+
+    def test_import_semicolons(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write(folder, "\ufeffad;e-posta;name;email\n1;x;Şule Yılmaz;sule@example.com\n")
+            self.assertEqual(crm.import_csv(self.conn, path), (1, 0))
+        row = crm.list_contacts(self.conn)[0]
+        self.assertEqual((row["name"], row["email"]), ("Şule Yılmaz", "sule@example.com"))
+
+    def test_import_details(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write(folder, ' NAME ,Email,"notes; misc",Stage\n'
+                                      '"Ada\nLovelace",a@example.com,x,WON\n'
+                                      'Grace,A@example.com,,\n')
+            self.assertEqual(crm.import_csv(self.conn, path), (1, 1))
+            path = self.write(folder, 'name,stage\n"Ada\nLovelace",lead\nGrace,nope\n')
+            with self.assertRaisesRegex(crm.CrmError, "line 4"):
+                crm.import_csv(self.conn, path)
+        row = crm.list_contacts(self.conn)[0]
+        self.assertEqual((row["name"], row["stage"]), ("Ada\nLovelace", "won"))
+
+    def test_import_is_all_or_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for text in ("name,stage\nAda,lead\nGrace,dreaming\n",
+                         "name,follow_up\nAda,2026-12-01\nGrace,tomorrow\n",
+                         "name,email\nAda,a@example.com\n,b@example.com\n",
+                         "email\na@example.com\n",
+                         "name,name\nAda,Grace\n",
+                         "name,email\nAda,a@example.com,extra\n",
+                         ""):
+                with self.subTest(text=text):
+                    with self.assertRaises(crm.CrmError):
+                        crm.import_csv(self.conn, self.write(folder, text))
+        self.assertEqual(crm.list_contacts(self.conn), [])
+
+    def test_export_then_import(self):
+        crm.add_contact(self.conn, '=SUM(1,2)', "-a@example.com", "Analytical Co")
+        crm.set_stage(self.conn, 1, "proposal")
+        crm.set_follow_up(self.conn, 1, "2026-12-01")
+        other = crm.connect(":memory:")
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "out.csv")
+            crm.export_csv(self.conn, path)
+            self.assertEqual(crm.import_csv(other, path), (1, 0))
+            self.assertEqual(crm.import_csv(other, path), (0, 1))
+        a, b = crm.show(self.conn, 1)[0], crm.show(other, 1)[0]
+        for key in ("name", "email", "company", "stage", "follow_up"):
+            self.assertEqual(a[key], b[key])
+
     def test_blank_email(self):
         cid = crm.add_contact(self.conn, "Ada", "  ", "")
         row = crm.show(self.conn, cid)[0]
@@ -141,6 +207,11 @@ class CrmTests(unittest.TestCase):
             self.assertEqual(crm.main(["--db", db, "follow-up", "1", "2020-01-01"]), 0)
             self.assertEqual(crm.main(["--db", db, "due"]), 0)
             self.assertEqual(crm.main(["--db", db, "note", "9", "x"]), 1)
+            path = os.path.join(folder, "in.csv")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("name\nGrace\n")
+            self.assertEqual(crm.main(["--db", db, "import", path]), 0)
+            self.assertEqual(crm.main(["--db", db, "import", db]), 1)
 
 
 if __name__ == "__main__":
